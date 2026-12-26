@@ -1,6 +1,8 @@
 from sqlalchemy import select
-from app.database import SessionLocal
+from app.database import Base, SessionLocal, engine
 from app.models import Career, CareerSkill, Skill
+
+Base.metadata.create_all(bind=engine)
 
 SKILLS = [
     ("Python", "Technical", "Programming with Python."),
