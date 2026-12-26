@@ -154,6 +154,25 @@ class FacultyOut(ORMModel):
     department: str | None
 
 
+class FacultyRegisterRequest(BaseModel):
+    name: str = Field(min_length=1, max_length=120)
+    email: EmailStr
+    password: str = Field(min_length=6, max_length=128)
+    department: str | None = Field(default=None, max_length=120)
+
+
+class FacultyTokenResponse(BaseModel):
+    access_token: str
+    token_type: str = "bearer"
+    faculty: FacultyOut
+
+
+class DemoStudentLoginResponse(BaseModel):
+    access_token: str
+    token_type: str = "bearer"
+    student: StudentOut
+
+
 class ProgressOut(BaseModel):
     skill_id: int
     skill_name: str

@@ -7,11 +7,20 @@ from sqlalchemy import desc, select
 from sqlalchemy.orm import Session
 
 from . import models, schemas
-from .auth import create_access_token, get_current_student, hash_password, require_faculty, verify_password
+from .auth import (
+    create_access_token,
+    get_current_faculty,
+    get_current_student,
+    hash_password,
+    require_faculty,
+    require_faculty_or_key,
+    verify_password,
+)
 from .config import settings
-from .database import Base, engine, get_db
+from .database import Base, engine, ensure_schema_updates, get_db
 
 Base.metadata.create_all(bind=engine)
+ensure_schema_updates()
 app = FastAPI(title=settings.app_name, version="1.0.0")
 
 allowed_origins = list({
@@ -102,6 +111,58 @@ def login(payload: schemas.LoginRequest, request: Request, db: Session = Depends
 @app.get("/api/auth/me", response_model=schemas.StudentOut)
 def me(student: models.Student = Depends(get_current_student)):
     return student
+
+
+DEMO_STUDENT_EMAIL = "demo.student@skilltrack.ai"
+DEMO_FACULTY_EMAIL = "mentor@skilltrack.ai"
+
+
+@app.post("/api/auth/demo-student", response_model=schemas.DemoStudentLoginResponse)
+def demo_student_login(request: Request, db: Session = Depends(get_db)):
+    _check_auth_rate_limit(request)
+    student = db.scalar(select(models.Student).where(models.Student.email == DEMO_STUDENT_EMAIL))
+    if not student:
+        raise HTTPException(404, "Demo student account is not seeded yet")
+    return {"access_token": create_access_token(student.id, role="student"), "token_type": "bearer", "student": student}
+
+
+@app.post("/api/auth/faculty/register", response_model=schemas.FacultyOut, status_code=201, dependencies=[Depends(require_faculty)])
+def faculty_register(payload: schemas.FacultyRegisterRequest, db: Session = Depends(get_db)):
+    normalized_email = str(payload.email).strip().lower()
+    if db.scalar(select(models.Faculty).where(models.Faculty.email == normalized_email)):
+        raise HTTPException(409, "Faculty email is already registered")
+    member = models.Faculty(
+        name=payload.name.strip(),
+        email=normalized_email,
+        password_hash=hash_password(payload.password),
+        department=payload.department,
+    )
+    db.add(member); db.commit(); db.refresh(member)
+    return member
+
+
+@app.post("/api/auth/faculty/login", response_model=schemas.FacultyTokenResponse)
+def faculty_login(payload: schemas.LoginRequest, request: Request, db: Session = Depends(get_db)):
+    _check_auth_rate_limit(request)
+    normalized_email = str(payload.email).strip().lower()
+    member = db.scalar(select(models.Faculty).where(models.Faculty.email == normalized_email))
+    if not member or not member.password_hash or not verify_password(payload.password, member.password_hash):
+        raise HTTPException(status.HTTP_401_UNAUTHORIZED, "Incorrect faculty email or password")
+    return {"access_token": create_access_token(member.id, role="faculty"), "token_type": "bearer", "faculty": member}
+
+
+@app.post("/api/auth/demo-faculty", response_model=schemas.FacultyTokenResponse)
+def demo_faculty_login(request: Request, db: Session = Depends(get_db)):
+    _check_auth_rate_limit(request)
+    member = db.scalar(select(models.Faculty).where(models.Faculty.email == DEMO_FACULTY_EMAIL))
+    if not member:
+        raise HTTPException(404, "Demo faculty account is not seeded yet")
+    return {"access_token": create_access_token(member.id, role="faculty"), "token_type": "bearer", "faculty": member}
+
+
+@app.get("/api/auth/faculty/me", response_model=schemas.FacultyOut)
+def faculty_me(member: models.Faculty = Depends(get_current_faculty)):
+    return member
 
 
 @app.get("/api/student/profile", response_model=schemas.StudentOut)
@@ -235,19 +296,19 @@ def roadmap(student: models.Student = Depends(get_current_student), db: Session 
     return [schemas.RoadmapStep(skill_name=x.skill_name, priority=x.priority, steps=ROADMAP_PATHS.get(x.skill_name.lower(), [f"{x.skill_name} Fundamentals", f"{x.skill_name} Practice Project", f"Advanced {x.skill_name}"])) for x in gaps]
 
 
-@app.get("/api/faculty/students", response_model=list[schemas.StudentOut], dependencies=[Depends(require_faculty)])
+@app.get("/api/faculty/students", response_model=list[schemas.StudentOut], dependencies=[Depends(require_faculty_or_key)])
 def faculty_students(db: Session = Depends(get_db)):
     return db.scalars(select(models.Student).order_by(models.Student.name)).all()
 
 
-@app.get("/api/faculty/students/{student_id}/skills", response_model=list[schemas.SkillOut], dependencies=[Depends(require_faculty)])
+@app.get("/api/faculty/students/{student_id}/skills", response_model=list[schemas.SkillOut], dependencies=[Depends(require_faculty_or_key)])
 def faculty_student_skills(student_id: int, db: Session = Depends(get_db)):
     student = db.get(models.Student, student_id)
     if not student: raise HTTPException(404, "Student not found")
     return [schemas.SkillOut.model_validate(x).model_copy(update={"skill_name": x.skill.name, "category": x.skill.category}) for x in student.skills]
 
 
-@app.get("/api/faculty/students/{student_id}/progress", response_model=list[schemas.ProgressOut], dependencies=[Depends(require_faculty)])
+@app.get("/api/faculty/students/{student_id}/progress", response_model=list[schemas.ProgressOut], dependencies=[Depends(require_faculty_or_key)])
 def faculty_student_progress(student_id: int, db: Session = Depends(get_db)):
     if not db.get(models.Student, student_id): raise HTTPException(404, "Student not found")
     rows = db.scalars(select(models.SkillProgress).where(models.SkillProgress.student_id == student_id).order_by(models.SkillProgress.skill_id, desc(models.SkillProgress.date))).all()
@@ -258,7 +319,7 @@ def faculty_student_progress(student_id: int, db: Session = Depends(get_db)):
     return [schemas.ProgressOut(skill_id=k, skill_name=v[0].skill.name, latest_score=v[0].score, previous_score=v[1].score if len(v)>1 else None, change=(v[0].score-v[1].score) if len(v)>1 else None, last_updated=v[0].date, stagnant=len(v)>1 and v[0].score <= v[1].score) for k,v in grouped.items()]
 
 
-@app.get("/api/faculty/students/low-progress", response_model=list[schemas.StudentOut], dependencies=[Depends(require_faculty)])
+@app.get("/api/faculty/students/low-progress", response_model=list[schemas.StudentOut], dependencies=[Depends(require_faculty_or_key)])
 def low_progress(db: Session = Depends(get_db)):
     students = db.scalars(select(models.Student)).all(); low = []
     for student in students:
@@ -267,7 +328,7 @@ def low_progress(db: Session = Depends(get_db)):
     return low
 
 
-@app.get("/api/faculty/students/{student_id}/skill-gaps", response_model=list[schemas.GapOut], dependencies=[Depends(require_faculty)])
+@app.get("/api/faculty/students/{student_id}/skill-gaps", response_model=list[schemas.GapOut], dependencies=[Depends(require_faculty_or_key)])
 def faculty_skill_gaps(student_id: int, db: Session = Depends(get_db)):
     student = db.get(models.Student, student_id)
     if not student: raise HTTPException(404, "Student not found")

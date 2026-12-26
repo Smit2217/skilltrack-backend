@@ -1,4 +1,4 @@
-from sqlalchemy import create_engine
+from sqlalchemy import create_engine, inspect, text
 from sqlalchemy.orm import DeclarativeBase, sessionmaker
 
 from .config import settings
@@ -15,6 +15,16 @@ SessionLocal = sessionmaker(bind=engine, autoflush=False, autocommit=False, futu
 
 class Base(DeclarativeBase):
     pass
+
+
+def ensure_schema_updates() -> None:
+    """Apply safe additive column migrations without requiring Alembic."""
+    inspector = inspect(engine)
+    if "faculty" in inspector.get_table_names():
+        columns = {col["name"] for col in inspector.get_columns("faculty")}
+        if "password_hash" not in columns:
+            with engine.begin() as conn:
+                conn.execute(text("ALTER TABLE faculty ADD COLUMN password_hash VARCHAR(255)"))
 
 
 def get_db():
