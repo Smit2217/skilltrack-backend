@@ -9,15 +9,15 @@ class ORMModel(BaseModel):
 class RegisterRequest(BaseModel):
     name: str = Field(min_length=1, max_length=120)
     email: EmailStr
-    password: str = Field(min_length=6)
-    college: str | None = None
-    branch: str | None = None
+    password: str = Field(min_length=6, max_length=128)
+    college: str | None = Field(default=None, max_length=180)
+    branch: str | None = Field(default=None, max_length=120)
     year: int | None = Field(default=None, ge=1, le=10)
 
 
 class LoginRequest(BaseModel):
     email: EmailStr
-    password: str
+    password: str = Field(min_length=1, max_length=128)
 
 
 class TokenResponse(BaseModel):
@@ -26,9 +26,9 @@ class TokenResponse(BaseModel):
 
 
 class StudentProfileUpdate(BaseModel):
-    name: str | None = None
-    college: str | None = None
-    branch: str | None = None
+    name: str | None = Field(default=None, min_length=1, max_length=120)
+    college: str | None = Field(default=None, max_length=180)
+    branch: str | None = Field(default=None, max_length=120)
     year: int | None = Field(default=None, ge=1, le=10)
 
 
@@ -66,11 +66,11 @@ class SkillCatalogOut(ORMModel):
 
 
 class ProjectCreate(BaseModel):
-    title: str
-    description: str | None = None
-    technologies: str | None = None
+    title: str = Field(min_length=1, max_length=180)
+    description: str | None = Field(default=None, max_length=2000)
+    technologies: str | None = Field(default=None, max_length=500)
     date: date_type | None = None
-    status: str = "in_progress"
+    status: str = Field(default="in_progress", max_length=50)
 
 
 class ProjectOut(ORMModel):
@@ -84,10 +84,10 @@ class ProjectOut(ORMModel):
 
 
 class CertificationCreate(BaseModel):
-    name: str
-    issuing_organization: str | None = None
+    name: str = Field(min_length=1, max_length=180)
+    issuing_organization: str | None = Field(default=None, max_length=180)
     date: date_type | None = None
-    verification_status: str = "pending"
+    verification_status: str = Field(default="pending", max_length=50)
 
 
 class CertificationOut(ORMModel):

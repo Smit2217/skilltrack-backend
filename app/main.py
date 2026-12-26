@@ -1,5 +1,7 @@
+from collections import defaultdict, deque
 from datetime import date
-from fastapi import Depends, FastAPI, HTTPException, status
+import time
+from fastapi import Depends, FastAPI, HTTPException, Request, status
 from fastapi.middleware.cors import CORSMiddleware
 from sqlalchemy import desc, select
 from sqlalchemy.orm import Session
@@ -11,7 +13,45 @@ from .database import Base, engine, get_db
 
 Base.metadata.create_all(bind=engine)
 app = FastAPI(title=settings.app_name, version="1.0.0")
-app.add_middleware(CORSMiddleware, allow_origins=[settings.frontend_url, "http://localhost:3000"], allow_credentials=True, allow_methods=["*"], allow_headers=["*"])
+
+allowed_origins = list({
+    settings.frontend_url.rstrip("/"),
+    "http://localhost:3000",
+    "http://localhost:5173",
+})
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=allowed_origins,
+    allow_credentials=True,
+    allow_methods=["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
+    allow_headers=["Authorization", "Content-Type", "X-Faculty-Key"],
+)
+
+_AUTH_RATE_LIMIT = 30
+_AUTH_RATE_WINDOW = 60.0
+_auth_hits: dict[str, deque[float]] = defaultdict(deque)
+
+
+def _check_auth_rate_limit(request: Request) -> None:
+    forwarded = request.headers.get("x-forwarded-for", "")
+    client_ip = forwarded.split(",")[0].strip() if forwarded else (request.client.host if request.client else "unknown")
+    now = time.monotonic()
+    hits = _auth_hits[client_ip]
+    while hits and now - hits[0] > _AUTH_RATE_WINDOW:
+        hits.popleft()
+    if len(hits) >= _AUTH_RATE_LIMIT:
+        raise HTTPException(status.HTTP_429_TOO_MANY_REQUESTS, "Too many authentication attempts. Please wait a minute and try again.")
+    hits.append(now)
+
+
+@app.middleware("http")
+async def add_security_headers(request: Request, call_next):
+    response = await call_next(request)
+    response.headers["X-Content-Type-Options"] = "nosniff"
+    response.headers["X-Frame-Options"] = "DENY"
+    response.headers["Referrer-Policy"] = "strict-origin-when-cross-origin"
+    response.headers["Permissions-Policy"] = "camera=(), microphone=(), geolocation=()"
+    return response
 
 
 def priority_for(gap: float, importance: float) -> str:
@@ -38,17 +78,22 @@ def health():
 
 
 @app.post("/api/auth/register", response_model=schemas.StudentOut, status_code=201)
-def register(payload: schemas.RegisterRequest, db: Session = Depends(get_db)):
-    if db.scalar(select(models.Student).where(models.Student.email == payload.email)):
+def register(payload: schemas.RegisterRequest, request: Request, db: Session = Depends(get_db)):
+    _check_auth_rate_limit(request)
+    normalized_email = str(payload.email).strip().lower()
+    if db.scalar(select(models.Student).where(models.Student.email == normalized_email)):
         raise HTTPException(409, "Email is already registered")
-    student = models.Student(**payload.model_dump(exclude={"password"}), password_hash=hash_password(payload.password))
+    data = payload.model_dump(exclude={"password", "email"})
+    student = models.Student(email=normalized_email, **data, password_hash=hash_password(payload.password))
     db.add(student); db.commit(); db.refresh(student)
     return student
 
 
 @app.post("/api/auth/login", response_model=schemas.TokenResponse)
-def login(payload: schemas.LoginRequest, db: Session = Depends(get_db)):
-    student = db.scalar(select(models.Student).where(models.Student.email == payload.email))
+def login(payload: schemas.LoginRequest, request: Request, db: Session = Depends(get_db)):
+    _check_auth_rate_limit(request)
+    normalized_email = str(payload.email).strip().lower()
+    student = db.scalar(select(models.Student).where(models.Student.email == normalized_email))
     if not student or not verify_password(payload.password, student.password_hash):
         raise HTTPException(status.HTTP_401_UNAUTHORIZED, "Incorrect email or password")
     return {"access_token": create_access_token(student.id), "token_type": "bearer"}
@@ -99,7 +144,18 @@ def projects(student: models.Student = Depends(get_current_student), db: Session
 
 @app.post("/api/student/projects", response_model=schemas.ProjectOut, status_code=201)
 def add_project(payload: schemas.ProjectCreate, student: models.Student = Depends(get_current_student), db: Session = Depends(get_db)):
-    item = models.Project(student_id=student.id, **payload.model_dump()); db.add(item); db.commit(); db.refresh(item); return item
+    data = payload.model_dump()
+    if data.get("date") is None:
+        data["date"] = date.today()
+    item = models.Project(student_id=student.id, **data); db.add(item); db.commit(); db.refresh(item); return item
+
+
+@app.delete("/api/student/projects/{project_id}", status_code=204)
+def delete_project(project_id: int, student: models.Student = Depends(get_current_student), db: Session = Depends(get_db)):
+    item = db.scalar(select(models.Project).where(models.Project.id == project_id, models.Project.student_id == student.id))
+    if not item:
+        raise HTTPException(404, "Project not found")
+    db.delete(item); db.commit()
 
 
 @app.get("/api/student/certifications", response_model=list[schemas.CertificationOut])
@@ -109,7 +165,18 @@ def certifications(student: models.Student = Depends(get_current_student), db: S
 
 @app.post("/api/student/certifications", response_model=schemas.CertificationOut, status_code=201)
 def add_certification(payload: schemas.CertificationCreate, student: models.Student = Depends(get_current_student), db: Session = Depends(get_db)):
-    item = models.Certification(student_id=student.id, **payload.model_dump()); db.add(item); db.commit(); db.refresh(item); return item
+    data = payload.model_dump()
+    if data.get("date") is None:
+        data["date"] = date.today()
+    item = models.Certification(student_id=student.id, **data); db.add(item); db.commit(); db.refresh(item); return item
+
+
+@app.delete("/api/student/certifications/{certification_id}", status_code=204)
+def delete_certification(certification_id: int, student: models.Student = Depends(get_current_student), db: Session = Depends(get_db)):
+    item = db.scalar(select(models.Certification).where(models.Certification.id == certification_id, models.Certification.student_id == student.id))
+    if not item:
+        raise HTTPException(404, "Certification not found")
+    db.delete(item); db.commit()
 
 
 @app.get("/api/careers", response_model=list[schemas.CareerOut])

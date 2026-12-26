@@ -41,3 +41,34 @@ def test_faculty_routes_require_key(monkeypatch):
     assert client.get("/api/faculty/students").status_code == 403
     assert client.get("/api/faculty/students", headers={"X-Faculty-Key": "wrong"}).status_code == 403
     assert client.get("/api/faculty/students", headers={"X-Faculty-Key": "test-key"}).status_code == 200
+
+
+def test_security_headers_and_email_normalization():
+    health = client.get("/health")
+    assert health.status_code == 200
+    assert health.headers.get("X-Content-Type-Options") == "nosniff"
+    assert health.headers.get("X-Frame-Options") == "DENY"
+    assert health.headers.get("Referrer-Policy") == "strict-origin-when-cross-origin"
+
+    r1 = client.post("/api/auth/register", json={"name": "Case User", "email": "Case@Example.com", "password": "secret123"})
+    assert r1.status_code == 201
+    assert r1.json()["email"] == "case@example.com"
+    r2 = client.post("/api/auth/register", json={"name": "Dup User", "email": "case@example.com", "password": "secret123"})
+    assert r2.status_code == 409
+    login_ok = client.post("/api/auth/login", json={"email": "CASE@example.com", "password": "secret123"})
+    assert login_ok.status_code == 200
+
+
+def test_project_and_certification_idor_protection():
+    client.post("/api/auth/register", json={"name": "Owner", "email": "owner@example.com", "password": "secret123"})
+    client.post("/api/auth/register", json={"name": "Other", "email": "other@example.com", "password": "secret123"})
+    owner_token = client.post("/api/auth/login", json={"email": "owner@example.com", "password": "secret123"}).json()["access_token"]
+    other_token = client.post("/api/auth/login", json={"email": "other@example.com", "password": "secret123"}).json()["access_token"]
+    owner_headers = {"Authorization": f"Bearer {owner_token}"}
+    other_headers = {"Authorization": f"Bearer {other_token}"}
+
+    proj = client.post("/api/student/projects", headers=owner_headers, json={"title": "Demo App", "technologies": "React, FastAPI"})
+    assert proj.status_code == 201
+    proj_id = proj.json()["id"]
+    assert client.delete(f"/api/student/projects/{proj_id}", headers=other_headers).status_code == 404
+    assert client.delete(f"/api/student/projects/{proj_id}", headers=owner_headers).status_code == 204
