@@ -8,6 +8,9 @@ from sqlalchemy.orm import Session
 
 from . import models, schemas
 from .auth import (
+    DEMO_FACULTY_EMAIL,
+    DEMO_STUDENT_EMAILS,
+    FacultyScope,
     create_access_token,
     get_current_faculty,
     get_current_student,
@@ -114,7 +117,6 @@ def me(student: models.Student = Depends(get_current_student)):
 
 
 DEMO_STUDENT_EMAIL = "demo.student@skilltrack.ai"
-DEMO_FACULTY_EMAIL = "mentor@skilltrack.ai"
 
 
 @app.post("/api/auth/demo-student", response_model=schemas.DemoStudentLoginResponse)
@@ -296,21 +298,30 @@ def roadmap(student: models.Student = Depends(get_current_student), db: Session 
     return [schemas.RoadmapStep(skill_name=x.skill_name, priority=x.priority, steps=ROADMAP_PATHS.get(x.skill_name.lower(), [f"{x.skill_name} Fundamentals", f"{x.skill_name} Practice Project", f"Advanced {x.skill_name}"])) for x in gaps]
 
 
-@app.get("/api/faculty/students", response_model=list[schemas.StudentOut], dependencies=[Depends(require_faculty_or_key)])
-def faculty_students(db: Session = Depends(get_db)):
-    return db.scalars(select(models.Student).order_by(models.Student.name)).all()
-
-
-@app.get("/api/faculty/students/{student_id}/skills", response_model=list[schemas.SkillOut], dependencies=[Depends(require_faculty_or_key)])
-def faculty_student_skills(student_id: int, db: Session = Depends(get_db)):
+def _get_visible_student(student_id: int, scope: FacultyScope, db: Session) -> models.Student:
     student = db.get(models.Student, student_id)
-    if not student: raise HTTPException(404, "Student not found")
+    if not student or (scope.is_demo and student.email.strip().lower() not in DEMO_STUDENT_EMAILS):
+        raise HTTPException(404, "Student not found")
+    return student
+
+
+@app.get("/api/faculty/students", response_model=list[schemas.StudentOut])
+def faculty_students(scope: FacultyScope = Depends(require_faculty_or_key), db: Session = Depends(get_db)):
+    stmt = select(models.Student).order_by(models.Student.name)
+    if scope.is_demo:
+        stmt = stmt.where(models.Student.email.in_(DEMO_STUDENT_EMAILS))
+    return db.scalars(stmt).all()
+
+
+@app.get("/api/faculty/students/{student_id}/skills", response_model=list[schemas.SkillOut])
+def faculty_student_skills(student_id: int, scope: FacultyScope = Depends(require_faculty_or_key), db: Session = Depends(get_db)):
+    student = _get_visible_student(student_id, scope, db)
     return [schemas.SkillOut.model_validate(x).model_copy(update={"skill_name": x.skill.name, "category": x.skill.category}) for x in student.skills]
 
 
-@app.get("/api/faculty/students/{student_id}/progress", response_model=list[schemas.ProgressOut], dependencies=[Depends(require_faculty_or_key)])
-def faculty_student_progress(student_id: int, db: Session = Depends(get_db)):
-    if not db.get(models.Student, student_id): raise HTTPException(404, "Student not found")
+@app.get("/api/faculty/students/{student_id}/progress", response_model=list[schemas.ProgressOut])
+def faculty_student_progress(student_id: int, scope: FacultyScope = Depends(require_faculty_or_key), db: Session = Depends(get_db)):
+    _get_visible_student(student_id, scope, db)
     rows = db.scalars(select(models.SkillProgress).where(models.SkillProgress.student_id == student_id).order_by(models.SkillProgress.skill_id, desc(models.SkillProgress.date))).all()
     grouped = {}
     for row in rows:
@@ -319,17 +330,19 @@ def faculty_student_progress(student_id: int, db: Session = Depends(get_db)):
     return [schemas.ProgressOut(skill_id=k, skill_name=v[0].skill.name, latest_score=v[0].score, previous_score=v[1].score if len(v)>1 else None, change=(v[0].score-v[1].score) if len(v)>1 else None, last_updated=v[0].date, stagnant=len(v)>1 and v[0].score <= v[1].score) for k,v in grouped.items()]
 
 
-@app.get("/api/faculty/students/low-progress", response_model=list[schemas.StudentOut], dependencies=[Depends(require_faculty_or_key)])
-def low_progress(db: Session = Depends(get_db)):
-    students = db.scalars(select(models.Student)).all(); low = []
+@app.get("/api/faculty/students/low-progress", response_model=list[schemas.StudentOut])
+def low_progress(scope: FacultyScope = Depends(require_faculty_or_key), db: Session = Depends(get_db)):
+    stmt = select(models.Student)
+    if scope.is_demo:
+        stmt = stmt.where(models.Student.email.in_(DEMO_STUDENT_EMAILS))
+    students = db.scalars(stmt).all(); low = []
     for student in students:
         rows = db.scalars(select(models.SkillProgress).where(models.SkillProgress.student_id == student.id).order_by(desc(models.SkillProgress.date))).all()
         if len(rows) >= 2 and rows[0].score <= rows[1].score: low.append(student)
     return low
 
 
-@app.get("/api/faculty/students/{student_id}/skill-gaps", response_model=list[schemas.GapOut], dependencies=[Depends(require_faculty_or_key)])
-def faculty_skill_gaps(student_id: int, db: Session = Depends(get_db)):
-    student = db.get(models.Student, student_id)
-    if not student: raise HTTPException(404, "Student not found")
+@app.get("/api/faculty/students/{student_id}/skill-gaps", response_model=list[schemas.GapOut])
+def faculty_skill_gaps(student_id: int, scope: FacultyScope = Depends(require_faculty_or_key), db: Session = Depends(get_db)):
+    student = _get_visible_student(student_id, scope, db)
     return calculate_gaps(student, db)

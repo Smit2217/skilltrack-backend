@@ -1,3 +1,4 @@
+from dataclasses import dataclass
 import secrets
 from datetime import datetime, timedelta, timezone
 from jose import JWTError, jwt
@@ -10,9 +11,21 @@ from .config import settings
 from .database import get_db
 from .models import Faculty, Student
 
+DEMO_STUDENT_EMAILS = frozenset({
+    "demo.student@skilltrack.ai",
+    "ananya.demo@skilltrack.ai",
+    "karan.demo@skilltrack.ai",
+})
+DEMO_FACULTY_EMAIL = "mentor@skilltrack.ai"
+
 pwd_context = CryptContext(schemes=["pbkdf2_sha256"], deprecated="auto")
 oauth2_scheme = OAuth2PasswordBearer(tokenUrl="/api/auth/login")
 oauth2_optional = OAuth2PasswordBearer(tokenUrl="/api/auth/login", auto_error=False)
+
+
+@dataclass(frozen=True)
+class FacultyScope:
+    is_demo: bool
 
 
 def hash_password(password: str) -> str:
@@ -77,18 +90,23 @@ def require_faculty_or_key(
     token: str | None = Depends(oauth2_optional),
     x_faculty_key: str | None = Header(default=None),
     db: Session = Depends(get_db),
-) -> None:
-    """Allow faculty routes with either a signed faculty JWT or the shared X-Faculty-Key."""
+) -> FacultyScope:
+    """Allow faculty routes with either a signed faculty JWT or the shared X-Faculty-Key.
+
+    The seeded demo faculty account receives `FacultyScope(is_demo=True)` and must only
+    ever see seeded demo students.
+    """
     expected = settings.faculty_api_key
     if expected and x_faculty_key and secrets.compare_digest(x_faculty_key.encode(), expected.encode()):
-        return
+        return FacultyScope(is_demo=False)
     if token:
         try:
             payload = jwt.decode(token, settings.secret_key, algorithms=["HS256"])
             if payload.get("role") == "faculty":
                 faculty_id = int(payload.get("sub", ""))
-                if db.get(Faculty, faculty_id):
-                    return
+                member = db.get(Faculty, faculty_id)
+                if member:
+                    return FacultyScope(is_demo=member.email.strip().lower() == DEMO_FACULTY_EMAIL)
         except (JWTError, ValueError, TypeError):
             pass
     raise HTTPException(status.HTTP_403_FORBIDDEN, "Faculty sign-in required")
