@@ -5,7 +5,7 @@ from sqlalchemy import desc, select
 from sqlalchemy.orm import Session
 
 from . import models, schemas
-from .auth import create_access_token, get_current_student, hash_password, verify_password
+from .auth import create_access_token, get_current_student, hash_password, require_faculty, verify_password
 from .config import settings
 from .database import Base, engine, get_db
 
@@ -168,19 +168,19 @@ def roadmap(student: models.Student = Depends(get_current_student), db: Session 
     return [schemas.RoadmapStep(skill_name=x.skill_name, priority=x.priority, steps=ROADMAP_PATHS.get(x.skill_name.lower(), [f"{x.skill_name} Fundamentals", f"{x.skill_name} Practice Project", f"Advanced {x.skill_name}"])) for x in gaps]
 
 
-@app.get("/api/faculty/students", response_model=list[schemas.StudentOut])
+@app.get("/api/faculty/students", response_model=list[schemas.StudentOut], dependencies=[Depends(require_faculty)])
 def faculty_students(db: Session = Depends(get_db)):
     return db.scalars(select(models.Student).order_by(models.Student.name)).all()
 
 
-@app.get("/api/faculty/students/{student_id}/skills", response_model=list[schemas.SkillOut])
+@app.get("/api/faculty/students/{student_id}/skills", response_model=list[schemas.SkillOut], dependencies=[Depends(require_faculty)])
 def faculty_student_skills(student_id: int, db: Session = Depends(get_db)):
     student = db.get(models.Student, student_id)
     if not student: raise HTTPException(404, "Student not found")
     return [schemas.SkillOut.model_validate(x).model_copy(update={"skill_name": x.skill.name, "category": x.skill.category}) for x in student.skills]
 
 
-@app.get("/api/faculty/students/{student_id}/progress", response_model=list[schemas.ProgressOut])
+@app.get("/api/faculty/students/{student_id}/progress", response_model=list[schemas.ProgressOut], dependencies=[Depends(require_faculty)])
 def faculty_student_progress(student_id: int, db: Session = Depends(get_db)):
     if not db.get(models.Student, student_id): raise HTTPException(404, "Student not found")
     rows = db.scalars(select(models.SkillProgress).where(models.SkillProgress.student_id == student_id).order_by(models.SkillProgress.skill_id, desc(models.SkillProgress.date))).all()
@@ -191,7 +191,7 @@ def faculty_student_progress(student_id: int, db: Session = Depends(get_db)):
     return [schemas.ProgressOut(skill_id=k, skill_name=v[0].skill.name, latest_score=v[0].score, previous_score=v[1].score if len(v)>1 else None, change=(v[0].score-v[1].score) if len(v)>1 else None, last_updated=v[0].date, stagnant=len(v)>1 and v[0].score <= v[1].score) for k,v in grouped.items()]
 
 
-@app.get("/api/faculty/students/low-progress", response_model=list[schemas.StudentOut])
+@app.get("/api/faculty/students/low-progress", response_model=list[schemas.StudentOut], dependencies=[Depends(require_faculty)])
 def low_progress(db: Session = Depends(get_db)):
     students = db.scalars(select(models.Student)).all(); low = []
     for student in students:
@@ -200,7 +200,7 @@ def low_progress(db: Session = Depends(get_db)):
     return low
 
 
-@app.get("/api/faculty/students/{student_id}/skill-gaps", response_model=list[schemas.GapOut])
+@app.get("/api/faculty/students/{student_id}/skill-gaps", response_model=list[schemas.GapOut], dependencies=[Depends(require_faculty)])
 def faculty_skill_gaps(student_id: int, db: Session = Depends(get_db)):
     student = db.get(models.Student, student_id)
     if not student: raise HTTPException(404, "Student not found")

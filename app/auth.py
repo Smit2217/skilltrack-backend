@@ -1,7 +1,8 @@
+import secrets
 from datetime import datetime, timedelta, timezone
 from jose import JWTError, jwt
 from passlib.context import CryptContext
-from fastapi import Depends, HTTPException, status
+from fastapi import Depends, HTTPException, status, Header
 from fastapi.security import OAuth2PasswordBearer
 from sqlalchemy.orm import Session
 
@@ -37,3 +38,10 @@ def get_current_student(token: str = Depends(oauth2_scheme), db: Session = Depen
     if not student:
         raise error
     return student
+
+
+def require_faculty(x_faculty_key: str | None = Header(default=None)) -> None:
+    """Allow faculty routes only with the shared key. Closed if no key is configured."""
+    expected = settings.faculty_api_key
+    if not expected or not x_faculty_key or not secrets.compare_digest(x_faculty_key.encode(), expected.encode()):
+        raise HTTPException(status.HTTP_403_FORBIDDEN, "Faculty access required")

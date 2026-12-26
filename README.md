@@ -28,7 +28,7 @@ Register with `POST /api/auth/register`, then log in with `POST /api/auth/login`
 Authorization: Bearer <access_token>
 ```
 
-The student endpoints use the token to determine the current student. Faculty endpoints are intentionally simple for this first version and do not yet include faculty login or assignment tables.
+The student endpoints use the token to determine the current student. Faculty endpoints require the `X-Faculty-Key` header to match `FACULTY_API_KEY` in `.env`; they stay closed if it is unset. Per-faculty accounts are not implemented yet.
 
 ## 4. Main endpoints
 

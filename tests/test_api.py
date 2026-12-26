@@ -32,3 +32,12 @@ def test_register_login_and_gap():
     gaps = client.get("/api/student/skill-gaps", headers=headers).json()
     assert gaps[0]["gap"] == 35
     assert gaps[0]["priority"] == "high"
+
+
+def test_faculty_routes_require_key(monkeypatch):
+    from app.config import settings
+    client = TestClient(app)
+    monkeypatch.setattr(settings, "faculty_api_key", "test-key")
+    assert client.get("/api/faculty/students").status_code == 403
+    assert client.get("/api/faculty/students", headers={"X-Faculty-Key": "wrong"}).status_code == 403
+    assert client.get("/api/faculty/students", headers={"X-Faculty-Key": "test-key"}).status_code == 200
